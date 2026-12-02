@@ -37,6 +37,7 @@ def _env(tmp_path, **over):
 def compose(tmp_path):
     path = tmp_path / "compose.yaml"
     path.write_text("services: {}\n")
+    (tmp_path / deploy.PG_OVERLAY).write_text("services: {}\n")
     return path
 
 
@@ -73,6 +74,8 @@ def _db_step(compose, env):
         "compose",
         "-f",
         str(compose),
+        "-f",
+        str(compose.with_name(deploy.PG_OVERLAY)),
         "--env-file",
         str(env),
         "up",
@@ -105,6 +108,8 @@ def test_dry_run_prints_the_exact_command_and_runs_nothing(tmp_path, compose, ca
             "compose",
             "-f",
             str(compose),
+            "-f",
+            str(compose.with_name(deploy.PG_OVERLAY)),
             "--env-file",
             str(env),
             "--profile",
@@ -127,6 +132,8 @@ def test_build_adds_an_image_build_first(tmp_path, compose, calls, capsys):
         "compose",
         "-f",
         str(compose),
+        "-f",
+        str(compose.with_name(deploy.PG_OVERLAY)),
         "--env-file",
         str(env),
         "build",
@@ -336,6 +343,7 @@ def test_text_dry_run_is_shell_quoted(tmp_path, calls, capsys):
     spaced.mkdir()
     compose = spaced / "compose.yaml"
     compose.write_text("services: {}\n")
+    (spaced / deploy.PG_OVERLAY).write_text("services: {}\n")
     env = _env(spaced)
     assert (
         main(["deploy", "restart", "--env-file", str(env), "--compose", str(compose), "--dry-run"])
@@ -605,3 +613,136 @@ def test_an_unreachable_broker_fails_the_restart_by_name(tmp_path, compose, monk
     monkeypatch.setattr(deploy, "_health", lambda url, timeout: {"status": "ok"})
     assert _restart_with(_env(tmp_path), compose) == 2
     assert "cannot reach the broker" in json.loads(capsys.readouterr().err)["message"]
+
+
+def test_every_compose_command_keeps_the_postgres_loopback_overlay(
+    tmp_path, compose, calls, capsys
+):
+    env = _env(tmp_path)
+    assert _restart("--env-file", str(env), "--compose", str(compose), "--build") == 0
+    capsys.readouterr()
+    overlay = str(compose.with_name(deploy.PG_OVERLAY))
+    compose_calls = [c for c in calls if "compose" in c]
+    assert len(compose_calls) >= 4  # build, postgres, library and mcp, the targets probe
+    for argv in compose_calls:
+        files = [argv[i + 1] for i, a in enumerate(argv) if a == "-f"]
+        assert files == [str(compose), overlay], argv
+
+
+def test_missing_overlay_is_a_user_error(tmp_path, compose, calls, capsys):
+    compose.with_name(deploy.PG_OVERLAY).unlink()
+    assert _restart("--env-file", str(_env(tmp_path)), "--compose", str(compose)) == 1
+    assert deploy.PG_OVERLAY in capsys.readouterr().err
+    assert calls == []
+
+
+def _taken(monkeypatch, holder: str):
+    """Host port taken; ``docker compose port postgres 5432`` answers ``holder``."""
+    seen: list[list[str]] = []
+
+    def fake_run(argv, **kw):
+        seen.append(list(argv))
+        if "port" in argv:
+            code = 0 if holder else 1
+            return subprocess.CompletedProcess(argv, code, stdout=holder + "\n", stderr="")
+        out = '["x3"]\n' if "exec" in argv else ""
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(deploy, "_run", fake_run)
+    monkeypatch.setattr(deploy, "_which", lambda tool: f"/usr/bin/{tool}")
+    monkeypatch.setattr(deploy, "_health", lambda url, timeout: {"status": "ok", "version": "x"})
+    monkeypatch.setattr(deploy, "_port_free", lambda port: False)
+    return seen
+
+
+def test_a_free_postgres_port_asks_docker_nothing(tmp_path, compose, calls, capsys):
+    assert _restart("--compose", str(compose), "--env-file", str(_env(tmp_path))) == 0
+    assert not [argv for argv in calls if "port" in argv]
+
+
+def test_a_port_held_by_this_stacks_postgres_is_fine(tmp_path, compose, monkeypatch, capsys):
+    seen = _taken(monkeypatch, "127.0.0.1:55433")
+    assert _restart("--compose", str(compose), "--env-file", str(_env(tmp_path))) == 0
+    assert [argv for argv in seen if "up" in argv]
+
+
+@pytest.mark.parametrize("holder", ["", "127.0.0.1:55999"])
+def test_a_port_held_by_something_else_stops_before_anything_is_recreated(
+    tmp_path, compose, monkeypatch, capsys, holder
+):
+    seen = _taken(monkeypatch, holder)
+    assert _restart("--compose", str(compose), "--env-file", str(_env(tmp_path))) == 2
+    assert not [argv for argv in seen if "up" in argv or "build" in argv]
+    err = capsys.readouterr().err
+    assert "55433" in err
+    assert "LIBRARY_PG_PUBLISH_PORT" in err
+
+
+def test_the_port_check_follows_the_env_file(tmp_path, compose, monkeypatch, capsys):
+    asked: list[int] = []
+    seen = _taken(monkeypatch, "127.0.0.1:55444")
+    monkeypatch.setattr(deploy, "_port_free", lambda port: asked.append(port) or False)
+    env_file = _env(tmp_path, LIBRARY_PG_PUBLISH_PORT="55444")
+    assert _restart("--compose", str(compose), "--env-file", str(env_file)) == 0
+    assert asked == [55444]
+    assert seen
+
+
+@pytest.mark.parametrize("bad", ["0", "70000", "abc"])
+def test_a_port_that_is_not_a_port_is_a_user_error(tmp_path, compose, calls, capsys, bad):
+    env_file = _env(tmp_path, LIBRARY_PG_PUBLISH_PORT=bad)
+    assert _restart("--compose", str(compose), "--env-file", str(env_file)) == 1
+    assert calls == []
+
+
+# --- both overlays together
+
+
+def _files_of(argv):
+    return [argv[i + 1] for i, a in enumerate(argv) if a == "-f"]
+
+
+def test_both_overlays_follow_the_base_file_in_order_on_every_command(
+    tmp_path, compose, overlay, calls, capsys
+):
+    env = _env(tmp_path, EVENTS_NETWORK="bus")
+    assert _restart("--env-file", str(env), "--compose", str(compose), "--build") == 0
+    expected = [str(compose), str(compose.with_name(deploy.PG_OVERLAY)), str(overlay)]
+    composed = [c for c in calls if "compose" in c]
+    assert len(composed) >= 4
+    for argv in composed:
+        assert _files_of(argv) == expected, argv
+
+
+def test_the_dry_run_prints_the_files_in_that_order(tmp_path, compose, overlay, calls, capsys):
+    env = _env(tmp_path, EVENTS_NETWORK="bus")
+    assert _restart("--env-file", str(env), "--compose", str(compose), "--dry-run") == 0
+    steps = json.loads(capsys.readouterr().out)["steps"]
+    assert calls == []
+    expected = [str(compose), str(compose.with_name(deploy.PG_OVERLAY)), str(overlay)]
+    composed = [s for s in steps if "compose" in s]
+    assert composed
+    assert all(_files_of(s) == expected for s in composed)
+
+
+def test_the_events_overlay_is_absent_without_the_setting(
+    tmp_path, compose, overlay, calls, capsys
+):
+    assert _restart("--env-file", str(_env(tmp_path)), "--compose", str(compose), "--dry-run") == 0
+    steps = json.loads(capsys.readouterr().out)["steps"]
+    expected = [str(compose), str(compose.with_name(deploy.PG_OVERLAY))]
+    composed = [s for s in steps if "compose" in s]
+    assert composed
+    assert all(_files_of(s) == expected for s in composed)
+
+
+def test_the_port_check_and_network_check_run_before_anything_is_recreated(
+    tmp_path, compose, overlay, monkeypatch, capsys
+):
+    seen = _taken(monkeypatch, "127.0.0.1:55999")
+    env = _env(tmp_path, EVENTS_NETWORK="bus")
+    assert _restart("--compose", str(compose), "--env-file", str(env)) == 2
+    assert not [argv for argv in seen if "up" in argv or "build" in argv]
+    port_calls = [argv for argv in seen if "port" in argv]
+    assert port_calls
+    assert _files_of(port_calls[0])[-1] == str(overlay)

@@ -10,7 +10,7 @@ this repo calls Cloudflare.
 
 | Service | Port | Reachable from | Purpose |
 |---------|------|----------------|---------|
-| `postgres` | none (5432 inside the compose network) | `library` only; no published port | the database: `pgvector/pgvector:pg17`, volume `culture-library-pgdata` |
+| `postgres` | 5432 inside the compose network; `127.0.0.1:55433` on the host (overlay) | `library` on the network; spark's loopback only, for culture-chat (see below) | the database: `pgvector/pgvector:pg17`, volume `culture-library-pgdata` |
 | `library` | 8796 | spark loopback (default) or LAN | site and API; machine clients use it with API keys |
 | `mcp` | 8797 | spark loopback (default) or LAN, never the tunnel | MCP streamable-http for agents; calls `http://library:8796` and holds no database credentials |
 | `cloudflared` | none | outbound only, `remote` profile | serves `library.culture.dev` to humans, behind Cloudflare Access |
@@ -22,6 +22,32 @@ on spark by xteink, which is why the library uses 8796/8797.
 Both ports are published on `${LIBRARY_PUBLISH_BIND:-127.0.0.1}`. To let LAN clients
 in, set `LIBRARY_PUBLISH_BIND` to spark's LAN address in `deploy/.env`. Do not use
 `0.0.0.0` without a firewall, and keep the MCP port off the internet.
+
+### Postgres on spark's loopback
+
+`deploy/compose.pg-loopback.yaml` publishes the `postgres` service on `127.0.0.1:55433` (host
+port 55433 to container port 5432; `LIBRARY_PG_PUBLISH_PORT` in the env file changes the host
+port). The bind address is written into the file, not a setting, so it cannot become `0.0.0.0`
+or a mesh address. The port is not 5432 so it does not collide with a Postgres already on the
+host, and not 55432, the throwaway test server of `CLAUDE.md`.
+
+The port exists for culture-chat, a separate product. culture-chat uses its own database and its
+own role on this server and never culture-library's database or role: `culture_library` is
+revoked from `PUBLIC`, so no other role can connect to it. Creating the culture-chat role and
+database is that product's step, not this stack's. `compose.yaml` itself still publishes
+nothing, and the overlay is not optional: `deploy restart` adds it to every compose command
+(after `compose.yaml`), because a later `up` without it would recreate `postgres` without the
+port. Docker publishes a port only when the container is created, so the running container
+gets the port at the next `deploy restart` after this change is on the checkout it runs from.
+Every `up` typed by hand must name the overlay too, as the commands in this document do.
+The order of compose files, on every compose command `deploy restart` runs (the dry run prints
+it): `compose.yaml`, then `compose.pg-loopback.yaml` (always), then `compose.events.yaml` (only
+when `EVENTS_NETWORK` is set, see the event broker section). A hand-typed `up` for a stack with
+`EVENTS_NETWORK` set adds `-f deploy/compose.events.yaml` last.
+Before it recreates anything, `deploy restart` checks that the host port is free or held by
+this stack's own `postgres`, and stops with exit code 2 when something else holds it.
+That step recreates `postgres` too (a few seconds with the database away), and `library` and
+`mcp` with it.
 
 The database lives in the named volume `culture-library-pgdata`, owned by the `postgres`
 service. The content-addressed files (`files/<aa>/<sha256>`) live in the named volume
@@ -72,7 +98,8 @@ cd culture-library
 cp deploy/.env.example deploy/.env      # edit; it holds no secrets
 grant run --inject POSTGRES_PASSWORD=CULTURE_LIBRARY_PG_SUPERUSER_PASSWORD \
   --inject CULTURE_LIBRARY_PG_PASSWORD=CULTURE_LIBRARY_PG_PASSWORD -- \
-  docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build
+  docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
+  --env-file deploy/.env up -d --build
 docker compose -f deploy/compose.yaml ps       # postgres, library and mcp: healthy
 curl -s http://127.0.0.1:8796/api/health
 ```
@@ -157,7 +184,8 @@ After `--apply`, copy two public identifiers from the Zero Trust dashboard into
 refuses to start. They are not secrets. Then recreate the service:
 
 ```bash
-docker compose -f deploy/compose.yaml --env-file deploy/.env up -d library
+docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
+  --env-file deploy/.env up -d library
 ```
 
 ### Start the connector
@@ -168,7 +196,8 @@ secret (`cultureflare --grant` stores it as `CULTUREFLARE_LIBRARY_CULTURE_DEV_TU
 ```bash
 grant run --inject TUNNEL_TOKEN=CULTUREFLARE_LIBRARY_CULTURE_DEV_TUNNEL_TOKEN \
   --inject GATEWAY_API_KEY=LOBES_GATEWAY_API_KEY \
-  -- docker compose -f deploy/compose.yaml --env-file deploy/.env --profile remote up -d
+  -- docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
+  --env-file deploy/.env --profile remote up -d
 ```
 
 To rotate the token, fetch a new one from Cloudflare and re-run
@@ -219,7 +248,7 @@ Schedule backups before relying on the stack: see
 [backup.md](backup.md) for `culture-library backup run --to <dir>` and
 `culture-library backup schedule --print`. A backup is a `pg_dump` plus the files tree. On
 live, `pg_dump` runs inside the `library` image (the host has no PostgreSQL 17 client
-tools and `postgres` publishes no port), writing to a location outside `/data`; backup.md
+tools; the loopback port is for culture-chat, not for backups), writing to a location outside `/data`; backup.md
 has the form to use for the timer.
 
 ## Restart the live stack
@@ -246,7 +275,8 @@ EVENTS_NETWORK=events-cli_default
 Send publishes through the event broker, wherever it runs: `EVENTS_BROKER_HOST` and
 `EVENTS_BROKER_PORT` are all the library needs to find it. On spark the broker publishes on
 the host's loopback only, so `EVENTS_NETWORK` also joins the `library` service alone to the
-broker's Docker network, through `deploy/compose.events.yaml`. If the broker moves somewhere
+broker's Docker network, through `deploy/compose.events.yaml` (the last compose file, after
+the Postgres overlay). If the broker moves somewhere
 reachable another way, change the host and port, unset `EVENTS_NETWORK`, and restart.
 
 The broker takes anonymous clients, so the network gives the library read and write access to
@@ -287,8 +317,8 @@ injects the AWS credentials (see "S3 mirror"):
 # 1. the database first; --wait blocks until its healthcheck passes
 grant run --inject POSTGRES_PASSWORD=CULTURE_LIBRARY_PG_SUPERUSER_PASSWORD \
   --inject CULTURE_LIBRARY_PG_PASSWORD=CULTURE_LIBRARY_PG_PASSWORD -- \
-  docker compose -f deploy/compose.yaml --env-file "$HOME/.config/culture-library/live.env" \
-  up -d --no-deps --wait postgres
+  docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
+  --env-file "$HOME/.config/culture-library/live.env" up -d --no-deps --wait postgres
 
 # 2. then library and mcp
 grant run --inject TUNNEL_TOKEN=CULTUREFLARE_LIBRARY_CULTURE_DEV_TUNNEL_TOKEN \
@@ -296,7 +326,8 @@ grant run --inject TUNNEL_TOKEN=CULTUREFLARE_LIBRARY_CULTURE_DEV_TUNNEL_TOKEN \
   --inject GATEWAY_API_KEY=LOBES_GATEWAY_API_KEY \
   --inject AWS_ACCESS_KEY_ID=CULTURE_LIBRARY_AWS_ACCESS_KEY_ID \
   --inject AWS_SECRET_ACCESS_KEY=CULTURE_LIBRARY_AWS_SECRET_ACCESS_KEY -- \
-  docker compose -f deploy/compose.yaml --env-file "$HOME/.config/culture-library/live.env" \
+  docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
+  --env-file "$HOME/.config/culture-library/live.env" \
   --profile remote up -d --no-deps library mcp
 ```
 
