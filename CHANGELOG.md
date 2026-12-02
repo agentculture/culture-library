@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/). This project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.5] - 2026-12-02
+
+### Added
+
+- `deploy/compose.pg-loopback.yaml`: an overlay that publishes `postgres` on `127.0.0.1:55433` only, for culture-chat (a separate product with its own database and role on this server). `deploy restart` adds it to every compose command; it is not optional, and a missing file is a user error.
+- `deploy restart` checks the Postgres host port before it recreates anything: a port held by something other than this stack's own `postgres` stops it with exit code 2. `LIBRARY_PG_PUBLISH_PORT` is in `deploy/.env.example`, and a value that is not a port is a user error.
+
+### Fixed
+
+- `docs/operations/deploy.md`: the three `docker compose ... up` commands typed by hand now name the overlay; without it an `up` would recreate `postgres` without its published port.
+
 ## [0.20.4] - 2026-11-01
 
 ### Added

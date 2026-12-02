@@ -17,6 +17,9 @@ When the env file names an S3 bucket (``CULTURE_LIBRARY_S3_BUCKET``) it also inj
 ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` (and ``AWS_SESSION_TOKEN`` if asked) from
 grant; those never enter the env file either.
 
+Every compose command also takes ``compose.pg-loopback.yaml`` beside the compose file (always,
+not optional), which publishes Postgres on 127.0.0.1 for culture-chat.
+
 ``deploy check-bucket`` audits the mirror bucket's safety settings (see ``cmd_check_bucket``).
 
 Postgres starts first (``--wait`` for its healthcheck). Two grant secrets cover it: the app
@@ -37,6 +40,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess  # nosec B404 - fixed argv, no shell
 import time
 import urllib.request
@@ -82,6 +86,10 @@ REQUIRED_SETTINGS = (
     "CULTURE_LIBRARY_ACCESS_AUD",
     send.TARGETS_ENV,
 )
+PG_OVERLAY = "compose.pg-loopback.yaml"
+PG_PORT_ENV = "LIBRARY_PG_PUBLISH_PORT"
+DEFAULT_PG_PORT = 55433  # the default written in the overlay
+PG_CONTAINER_PORT = "5432"
 DB_SERVICE = "postgres"
 SERVICES = ("library", "mcp")
 _EXPORT = "export "
@@ -238,8 +246,72 @@ def _child_env(values: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in drop}
 
 
-def _compose_base(compose: Path, env_file: Path) -> list[str]:
-    return ["docker", "compose", "-f", str(compose), "--env-file", str(env_file)]
+def _compose_base(compose: Path, env_file: Path, overlays: tuple[Path, ...] = ()) -> list[str]:
+    files = [arg for f in (compose, *overlays) for arg in ("-f", str(f))]
+    return ["docker", "compose", *files, "--env-file", str(env_file)]
+
+
+def _overlays(compose: Path) -> tuple[Path, ...]:
+    """The overlay files beside ``compose``, always part of the list, refused if absent.
+
+    ``compose.pg-loopback.yaml`` publishes Postgres on 127.0.0.1 for culture-chat. Leaving it
+    out of a later ``up`` would recreate the container without the port, so every compose
+    command takes it.
+    """
+    overlay = compose.with_name(PG_OVERLAY)
+    if not overlay.is_file():
+        raise CliError(
+            EXIT_USER_ERROR,
+            f"overlay {overlay} does not exist",
+            f"keep {PG_OVERLAY} beside the compose file",
+        )
+    return (overlay,)
+
+
+def _port_free(port: int) -> bool:
+    """True when nothing listens on 127.0.0.1:``port``."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def _pg_port(values: dict[str, str], source: str) -> int:
+    """The host port the overlay publishes Postgres on, from the env file or the default."""
+    raw = values.get(PG_PORT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_PG_PORT
+    if not raw.isdigit() or not 1 <= int(raw) <= 65535:
+        raise CliError(
+            EXIT_USER_ERROR,
+            f"{source}: {PG_PORT_ENV} is not a port number",
+            "set it to a number from 1 to 65535, or remove it for 55433",
+        )
+    return int(raw)
+
+
+def _check_pg_port(base: list[str], port: int, env: dict[str, str]) -> None:
+    """Refuse, before anything is recreated, a host port held by something else.
+
+    Compose removes the old ``postgres`` container before it binds the new one, so a taken
+    port would leave the library without its database. The port may be held by this stack's
+    own ``postgres`` (every restart after the first): ``docker compose port`` says so.
+    """
+    if _port_free(port):
+        return
+    proc = _run(  # nosec B603 - argv is assembled from fixed literals and checked paths
+        base + ["port", DB_SERVICE, PG_CONTAINER_PORT],
+        capture_output=True, text=True, timeout=STEP_TIMEOUT, check=False, env=env,
+    )  # fmt: skip
+    if proc.returncode == 0 and (proc.stdout or "").strip() == f"127.0.0.1:{port}":
+        return
+    raise CliError(
+        EXIT_ENV_ERROR,
+        f"host port 127.0.0.1:{port} is taken by something other than this stack's postgres",
+        f"free it, or set {PG_PORT_ENV} in the env file; nothing was recreated",
+    )
 
 
 def plan(
@@ -252,13 +324,14 @@ def plan(
     aws_secrets: dict[str, str] | None = None,
     pg_secret: str = DEFAULT_PG_PASSWORD_SECRET,
     pg_superuser_secret: str = DEFAULT_PG_SUPERUSER_SECRET,
+    overlays: tuple[Path, ...] = (),
 ) -> list[list[str]]:
     """The commands ``restart`` runs, in order. Secrets are injected by name from grant.
 
     Postgres comes up first and ``--wait`` blocks until its healthcheck passes, so library
     and mcp (started ``--no-deps``) never race the database.
     """
-    base = _compose_base(compose, env_file)
+    base = _compose_base(compose, env_file, overlays)
     steps = [base + ["build", "library"]] if build else []
     db_up = base + ["up", "-d", "--no-deps", "--wait", DB_SERVICE]
     steps.append(
@@ -429,6 +502,8 @@ def cmd_restart(args: argparse.Namespace) -> int:
     _refuse_secrets(env_file_keys(env_file), str(env_file), secrets)  # before value parsing
     values = read_env_file(env_file)
     check_settings(values, str(env_file))
+    overlays = _overlays(compose)
+    pg_port = _pg_port(values, str(env_file))
     aws: dict[str, str] = {}
     if values.get(S3_BUCKET_ENV, "").strip() and not args.no_aws_credentials:
         aws = {
@@ -446,6 +521,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
         aws_secrets=aws,
         pg_secret=args.pg_password_secret,
         pg_superuser_secret=args.pg_superuser_secret,
+        overlays=overlays,
     )
     if args.dry_run:
         emit_result(
@@ -471,11 +547,14 @@ def cmd_restart(args: argparse.Namespace) -> int:
         aws_names=list(aws.values()),
         pg_names=[args.pg_password_secret, args.pg_superuser_secret],
     )
+    if _which("docker") is None:
+        raise CliError(EXIT_ENV_ERROR, "docker is not on PATH", "install docker")
+    _check_pg_port(_compose_base(compose, env_file, overlays), pg_port, env)
     for argv in steps:
         _step(argv, env, verbose=verbose)
     health = _health(_health_url(values), args.timeout)
     probe = _step(
-        _compose_base(compose, env_file)
+        _compose_base(compose, env_file, overlays)
         + ["exec", "-T", "library", "python3", "-c", _TARGETS_PROBE],
         env,
         verbose=False,

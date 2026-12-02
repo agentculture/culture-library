@@ -199,6 +199,7 @@ def _env(tmp_path, **over):
 def _dry(tmp_path, capsys, *extra, **over):
     comp = tmp_path / "c.yaml"
     comp.write_text("services: {}\n")
+    (tmp_path / "compose.pg-loopback.yaml").write_text("services: {}\n")
     env = _env(tmp_path, **over)
     rc = main(
         [
@@ -278,6 +279,7 @@ def test_missing_aws_grant_secret_is_refused(tmp_path, monkeypatch, capsys):
     )
     comp = tmp_path / "c.yaml"
     comp.write_text("services: {}\n")
+    (tmp_path / "compose.pg-loopback.yaml").write_text("services: {}\n")
     env = _env(tmp_path, CULTURE_LIBRARY_S3_BUCKET="b")
     rc = main(
         [
