@@ -583,7 +583,8 @@ def test_a_port_held_by_something_else_stops_before_anything_is_recreated(
     assert _restart("--compose", str(compose), "--env-file", str(_env(tmp_path))) == 2
     assert not [argv for argv in seen if "up" in argv or "build" in argv]
     err = capsys.readouterr().err
-    assert "55433" in err and "LIBRARY_PG_PUBLISH_PORT" in err
+    assert "55433" in err
+    assert "LIBRARY_PG_PUBLISH_PORT" in err
 
 
 def test_the_port_check_follows_the_env_file(tmp_path, compose, monkeypatch, capsys):
@@ -592,7 +593,8 @@ def test_the_port_check_follows_the_env_file(tmp_path, compose, monkeypatch, cap
     monkeypatch.setattr(deploy, "_port_free", lambda port: asked.append(port) or False)
     env_file = _env(tmp_path, LIBRARY_PG_PUBLISH_PORT="55444")
     assert _restart("--compose", str(compose), "--env-file", str(env_file)) == 0
-    assert asked == [55444] and seen
+    assert asked == [55444]
+    assert seen
 
 
 @pytest.mark.parametrize("bad", ["0", "70000", "abc"])
