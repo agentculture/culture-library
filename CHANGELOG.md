@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/). This project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.5] - 2026-12-02
+
+### Added
+
+- `deploy/compose.pg-loopback.yaml`: an overlay that publishes `postgres` on `127.0.0.1:55433` only, for culture-chat (a separate product with its own database and role on this server). `deploy restart` adds it to every compose command; it is not optional, and a missing file is a user error.
+
 ## [0.20.4] - 2026-11-01
 
 ### Added

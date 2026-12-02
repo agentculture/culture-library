@@ -36,6 +36,7 @@ def _env(tmp_path, **over):
 def compose(tmp_path):
     path = tmp_path / "compose.yaml"
     path.write_text("services: {}\n")
+    (tmp_path / deploy.PG_OVERLAY).write_text("services: {}\n")
     return path
 
 
@@ -72,6 +73,8 @@ def _db_step(compose, env):
         "compose",
         "-f",
         str(compose),
+        "-f",
+        str(compose.with_name(deploy.PG_OVERLAY)),
         "--env-file",
         str(env),
         "up",
@@ -104,6 +107,8 @@ def test_dry_run_prints_the_exact_command_and_runs_nothing(tmp_path, compose, ca
             "compose",
             "-f",
             str(compose),
+            "-f",
+            str(compose.with_name(deploy.PG_OVERLAY)),
             "--env-file",
             str(env),
             "--profile",
@@ -126,6 +131,8 @@ def test_build_adds_an_image_build_first(tmp_path, compose, calls, capsys):
         "compose",
         "-f",
         str(compose),
+        "-f",
+        str(compose.with_name(deploy.PG_OVERLAY)),
         "--env-file",
         str(env),
         "build",
@@ -335,6 +342,7 @@ def test_text_dry_run_is_shell_quoted(tmp_path, calls, capsys):
     spaced.mkdir()
     compose = spaced / "compose.yaml"
     compose.write_text("services: {}\n")
+    (spaced / deploy.PG_OVERLAY).write_text("services: {}\n")
     env = _env(spaced)
     assert (
         main(["deploy", "restart", "--env-file", str(env), "--compose", str(compose), "--dry-run"])
@@ -514,3 +522,24 @@ def test_missing_pg_grant_secret_is_refused_before_compose(tmp_path, compose, mo
     assert _restart("--env-file", str(env), "--compose", str(compose)) == 2
     assert "CULTURE_LIBRARY_PG_PASSWORD" in json.loads(capsys.readouterr().err)["message"]
     assert ran == []
+
+
+def test_every_compose_command_keeps_the_postgres_loopback_overlay(
+    tmp_path, compose, calls, capsys
+):
+    env = _env(tmp_path)
+    assert _restart("--env-file", str(env), "--compose", str(compose), "--build") == 0
+    capsys.readouterr()
+    overlay = str(compose.with_name(deploy.PG_OVERLAY))
+    compose_calls = [c for c in calls if "compose" in c]
+    assert len(compose_calls) >= 4  # build, postgres, library and mcp, the targets probe
+    for argv in compose_calls:
+        files = [argv[i + 1] for i, a in enumerate(argv) if a == "-f"]
+        assert files == [str(compose), overlay], argv
+
+
+def test_missing_overlay_is_a_user_error(tmp_path, compose, calls, capsys):
+    compose.with_name(deploy.PG_OVERLAY).unlink()
+    assert _restart("--env-file", str(_env(tmp_path)), "--compose", str(compose)) == 1
+    assert deploy.PG_OVERLAY in capsys.readouterr().err
+    assert calls == []

@@ -152,3 +152,23 @@ def test_postgres_init_script_shape():
     assert "CREATE EXTENSION IF NOT EXISTS vector" in sql
     assert ":'apppw'" in sql
     assert "\\getenv apppw CULTURE_LIBRARY_PG_PASSWORD" in sql
+
+
+def test_postgres_overlay_publishes_on_loopback_only():
+    overlay = yaml.safe_load((ROOT / "deploy" / "compose.pg-loopback.yaml").read_text("utf-8"))
+    assert set(overlay["services"]) == {"postgres"}
+    assert set(overlay["services"]["postgres"]) == {"ports"}
+    (port,) = overlay["services"]["postgres"]["ports"]
+    # The bind address is a literal: no variable can move it off loopback.
+    assert re.fullmatch(r"127\.0\.0\.1:\$\{LIBRARY_PG_PUBLISH_PORT:-55433\}:5432", port), port
+
+
+def test_base_compose_still_publishes_no_postgres_port(compose):
+    assert "ports" not in compose["services"]["postgres"]
+
+
+def test_doc_names_the_postgres_overlay_and_its_purpose():
+    doc = DOC.read_text(encoding="utf-8")
+    assert "compose.pg-loopback.yaml" in doc
+    assert "culture-chat" in doc
+    assert "127.0.0.1:55433" in doc

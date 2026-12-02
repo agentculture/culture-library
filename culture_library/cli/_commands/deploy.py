@@ -17,6 +17,9 @@ When the env file names an S3 bucket (``CULTURE_LIBRARY_S3_BUCKET``) it also inj
 ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` (and ``AWS_SESSION_TOKEN`` if asked) from
 grant; those never enter the env file either.
 
+Every compose command also takes ``compose.pg-loopback.yaml`` beside the compose file (always,
+not optional), which publishes Postgres on 127.0.0.1 for culture-chat.
+
 ``deploy check-bucket`` audits the mirror bucket's safety settings (see ``cmd_check_bucket``).
 
 Postgres starts first (``--wait`` for its healthcheck). Two grant secrets cover it: the app
@@ -82,6 +85,7 @@ REQUIRED_SETTINGS = (
     "CULTURE_LIBRARY_ACCESS_AUD",
     send.TARGETS_ENV,
 )
+PG_OVERLAY = "compose.pg-loopback.yaml"
 DB_SERVICE = "postgres"
 SERVICES = ("library", "mcp")
 _EXPORT = "export "
@@ -238,8 +242,26 @@ def _child_env(values: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in drop}
 
 
-def _compose_base(compose: Path, env_file: Path) -> list[str]:
-    return ["docker", "compose", "-f", str(compose), "--env-file", str(env_file)]
+def _compose_base(compose: Path, env_file: Path, overlays: tuple[Path, ...] = ()) -> list[str]:
+    files = [arg for f in (compose, *overlays) for arg in ("-f", str(f))]
+    return ["docker", "compose", *files, "--env-file", str(env_file)]
+
+
+def _overlays(compose: Path) -> tuple[Path, ...]:
+    """The overlay files beside ``compose``, always part of the list, refused if absent.
+
+    ``compose.pg-loopback.yaml`` publishes Postgres on 127.0.0.1 for culture-chat. Leaving it
+    out of a later ``up`` would recreate the container without the port, so every compose
+    command takes it.
+    """
+    overlay = compose.with_name(PG_OVERLAY)
+    if not overlay.is_file():
+        raise CliError(
+            EXIT_USER_ERROR,
+            f"overlay {overlay} does not exist",
+            f"keep {PG_OVERLAY} beside the compose file",
+        )
+    return (overlay,)
 
 
 def plan(
@@ -252,13 +274,14 @@ def plan(
     aws_secrets: dict[str, str] | None = None,
     pg_secret: str = DEFAULT_PG_PASSWORD_SECRET,
     pg_superuser_secret: str = DEFAULT_PG_SUPERUSER_SECRET,
+    overlays: tuple[Path, ...] = (),
 ) -> list[list[str]]:
     """The commands ``restart`` runs, in order. Secrets are injected by name from grant.
 
     Postgres comes up first and ``--wait`` blocks until its healthcheck passes, so library
     and mcp (started ``--no-deps``) never race the database.
     """
-    base = _compose_base(compose, env_file)
+    base = _compose_base(compose, env_file, overlays)
     steps = [base + ["build", "library"]] if build else []
     db_up = base + ["up", "-d", "--no-deps", "--wait", DB_SERVICE]
     steps.append(
@@ -429,6 +452,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
     _refuse_secrets(env_file_keys(env_file), str(env_file), secrets)  # before value parsing
     values = read_env_file(env_file)
     check_settings(values, str(env_file))
+    overlays = _overlays(compose)
     aws: dict[str, str] = {}
     if values.get(S3_BUCKET_ENV, "").strip() and not args.no_aws_credentials:
         aws = {
@@ -446,6 +470,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
         aws_secrets=aws,
         pg_secret=args.pg_password_secret,
         pg_superuser_secret=args.pg_superuser_secret,
+        overlays=overlays,
     )
     if args.dry_run:
         emit_result(
@@ -475,7 +500,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
         _step(argv, env, verbose=verbose)
     health = _health(_health_url(values), args.timeout)
     probe = _step(
-        _compose_base(compose, env_file)
+        _compose_base(compose, env_file, overlays)
         + ["exec", "-T", "library", "python3", "-c", _TARGETS_PROBE],
         env,
         verbose=False,

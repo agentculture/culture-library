@@ -1,0 +1,15 @@
+# Overlay: publish PostgreSQL on spark's loopback, for culture-chat.
+#
+# culture-chat is a separate product. It keeps its own database and its own role on this
+# server and never uses culture-library's database or role; this port exists only so that a
+# process on the host can reach the server. The bind address is fixed to 127.0.0.1 here: it
+# is not a setting, so no environment variable can move it to 0.0.0.0 or a mesh address.
+#
+# Host port 55433 is not 5432 (a Postgres already on the host), and not 55432 (the throwaway
+# test server in CLAUDE.md). Set LIBRARY_PG_PUBLISH_PORT in the env file to change it.
+#
+# `deploy restart` adds this file to every docker compose command it runs, after compose.yaml.
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${LIBRARY_PG_PUBLISH_PORT:-55433}:5432"
