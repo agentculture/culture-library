@@ -236,3 +236,11 @@ def _pg_isolation(_pg_control, pg_dsn) -> None:
     """Every test starts on empty tables in this worker's database."""
     conn, seeded, indexes = _pg_control
     reset_database(conn, seeded, indexes)
+
+
+@pytest.fixture(autouse=True)
+def _postgres_host_port_is_free(monkeypatch):
+    """``deploy restart`` finds its Postgres host port free unless a test says otherwise."""
+    from culture_library.cli._commands import deploy
+
+    monkeypatch.setattr(deploy, "_port_free", lambda port: True)

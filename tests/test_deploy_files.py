@@ -172,3 +172,16 @@ def test_doc_names_the_postgres_overlay_and_its_purpose():
     assert "compose.pg-loopback.yaml" in doc
     assert "culture-chat" in doc
     assert "127.0.0.1:55433" in doc
+
+
+def test_every_up_command_in_the_runbook_names_the_postgres_overlay():
+    """An ``up`` without the overlay recreates postgres without its published port."""
+    text = (ROOT / "docs" / "operations" / "deploy.md").read_text("utf-8").replace("\\\n", " ")
+    ups = [line for line in text.splitlines() if "docker compose" in line and " up " in line + " "]
+    assert ups
+    missing = [line.strip() for line in ups if "compose.pg-loopback.yaml" not in line]
+    assert missing == []
+
+
+def test_the_example_env_file_names_the_postgres_port_setting():
+    assert "LIBRARY_PG_PUBLISH_PORT" in (ROOT / "deploy" / ".env.example").read_text("utf-8")

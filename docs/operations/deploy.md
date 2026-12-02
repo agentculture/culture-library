@@ -39,6 +39,9 @@ nothing, and the overlay is not optional: `deploy restart` adds it to every comp
 (after `compose.yaml`), because a later `up` without it would recreate `postgres` without the
 port. Docker publishes a port only when the container is created, so the running container
 gets the port at the next `deploy restart` after this change is on the checkout it runs from.
+Every `up` typed by hand must name the overlay too, as the commands in this document do.
+Before it recreates anything, `deploy restart` checks that the host port is free or held by
+this stack's own `postgres`, and stops with exit code 2 when something else holds it.
 That step recreates `postgres` too (a few seconds with the database away), and `library` and
 `mcp` with it.
 
@@ -91,7 +94,8 @@ cd culture-library
 cp deploy/.env.example deploy/.env      # edit; it holds no secrets
 grant run --inject POSTGRES_PASSWORD=CULTURE_LIBRARY_PG_SUPERUSER_PASSWORD \
   --inject CULTURE_LIBRARY_PG_PASSWORD=CULTURE_LIBRARY_PG_PASSWORD -- \
-  docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build
+  docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
+  --env-file deploy/.env up -d --build
 docker compose -f deploy/compose.yaml ps       # postgres, library and mcp: healthy
 curl -s http://127.0.0.1:8796/api/health
 ```
@@ -176,7 +180,8 @@ After `--apply`, copy two public identifiers from the Zero Trust dashboard into
 refuses to start. They are not secrets. Then recreate the service:
 
 ```bash
-docker compose -f deploy/compose.yaml --env-file deploy/.env up -d library
+docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
+  --env-file deploy/.env up -d library
 ```
 
 ### Start the connector
@@ -187,7 +192,8 @@ secret (`cultureflare --grant` stores it as `CULTUREFLARE_LIBRARY_CULTURE_DEV_TU
 ```bash
 grant run --inject TUNNEL_TOKEN=CULTUREFLARE_LIBRARY_CULTURE_DEV_TUNNEL_TOKEN \
   --inject GATEWAY_API_KEY=LOBES_GATEWAY_API_KEY \
-  -- docker compose -f deploy/compose.yaml --env-file deploy/.env --profile remote up -d
+  -- docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
+  --env-file deploy/.env --profile remote up -d
 ```
 
 To rotate the token, fetch a new one from Cloudflare and re-run
