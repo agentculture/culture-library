@@ -50,7 +50,8 @@ role and database is that product's step, not this stack's. What the port opens:
   container's own loopback; a connection through the published port arrives from the Docker
   network, so it meets the password rule (read from the image's entrypoint script, not from the
   live data directory; not verified on spark).
-- The `postgres` maintenance database keeps `CONNECT` for `PUBLIC`, as Postgres creates it.
+- The `postgres` maintenance database and `template1` keep `CONNECT` for `PUBLIC`, as
+  Postgres creates them.
   Another product's database on this server, culture-chat's included, must revoke `PUBLIC`
   itself; nothing here does it for that database.
 
@@ -197,17 +198,21 @@ After `--apply`, copy two public identifiers from the Zero Trust dashboard into
 `your-team.cloudflareaccess.com`) and the application's audience tag
 (`CULTURE_LIBRARY_ACCESS_AUD`). Set both or neither; with only one set the server
 refuses to start. They are not secrets. Then recreate the service. On spark that is
-`uv run culture-library deploy restart`. By hand, keep `--no-deps` and inject the
-application role's password:
+`uv run culture-library deploy restart`. By hand, keep `--no-deps` and inject what `library`
+reads, the application role's password and the gateway key:
 
 ```bash
-grant run --inject CULTURE_LIBRARY_PG_PASSWORD=CULTURE_LIBRARY_PG_PASSWORD -- \
+grant run --inject CULTURE_LIBRARY_PG_PASSWORD=CULTURE_LIBRARY_PG_PASSWORD \
+  --inject GATEWAY_API_KEY=LOBES_GATEWAY_API_KEY -- \
   docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
   --env-file deploy/.env up -d --no-deps library
 ```
 
 Without `--no-deps`, compose also recreates `postgres` when its settings differ from this
 command's environment, here with both passwords empty, because nothing injects them.
+Without the gateway key `library` starts with keyword search only. With an S3 bucket in the
+env file, also inject the two AWS credentials as step 2 of `deploy restart` does (below), or
+the mirror is off.
 
 ### Start the connector
 

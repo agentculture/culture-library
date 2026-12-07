@@ -180,6 +180,9 @@ OVERLAY = "compose.pg-loopback.yaml"
 HISTORICAL_MARKER = "before the overlay existed. Today this command needs the"
 NOTE_WINDOW = 12
 PG_SECRETS = ("POSTGRES_PASSWORD", "CULTURE_LIBRARY_PG_PASSWORD")
+# What ``library`` reads at start: without them it cannot reach its database or the gateway.
+LIBRARY_SECRETS = ("CULTURE_LIBRARY_PG_PASSWORD", "GATEWAY_API_KEY")
+COMPOSE_COMMAND = re.compile(r"docker[ -]+compose\b")
 
 
 def _compose_header() -> str:
@@ -192,16 +195,33 @@ def _compose_header() -> str:
     return "\n".join(lines)
 
 
+def _example_env_comments() -> str:
+    """The comment lines of deploy/.env.example, without the comment markers."""
+    lines = (ROOT / "deploy" / ".env.example").read_text("utf-8").splitlines()
+    return "\n".join(line[1:] for line in lines if line.startswith("#"))
+
+
 def _command_sources() -> list[tuple[str, str]]:
     docs = sorted((ROOT / "docs" / "operations").glob("*.md"))
     sources = [(f"docs/operations/{p.name}", p.read_text("utf-8")) for p in docs]
-    return sources + [("deploy/compose.yaml header", _compose_header())]
+    return sources + [
+        ("deploy/compose.yaml header", _compose_header()),
+        ("deploy/.env.example comments", _example_env_comments()),
+    ]
 
 
 def _up_commands(text: str) -> tuple[list[tuple[int, str]], list[str]]:
-    """Each ``docker compose ... up`` command (continuations joined) with its line index."""
-    lines = text.replace("\\\n", " ").splitlines()
-    ups = [(i, ln) for i, ln in enumerate(lines) if "docker compose" in ln and " up " in ln + " "]
+    """Each ``docker compose ... up`` command (continuations joined) with its line index.
+
+    ``docker-compose`` and more than one space count too; a trailing comment is cut off, so
+    naming the overlay or a secret only in a comment does not count.
+    """
+    lines = text.replace("\\\r\n", " ").replace("\\\n", " ").splitlines()
+    ups = []
+    for i, line in enumerate(lines):
+        command = line.split(" #")[0]
+        if COMPOSE_COMMAND.search(command) and " up " in command + " ":
+            ups.append((i, command))
     return ups, lines
 
 
@@ -231,18 +251,59 @@ def test_the_overlay_scan_finds_the_commands_it_guards():
 @pytest.mark.parametrize("name, text", COMMAND_SOURCES)
 def test_an_up_never_recreates_postgres_without_its_passwords(name, text):
     """``up <service>`` needs ``--no-deps``, else compose may recreate postgres with the empty
-    password defaults; an ``up`` of every service must inject both Postgres passwords."""
-    bad = []
-    for _, line in _up_commands(text)[0]:
-        args = line.split(" #")[0].split()
-        services = [a for a in args[args.index("up") + 1 :] if not a.startswith("-")]
-        if services:
-            safe = "--no-deps" in args
-        else:
-            safe = all(f"--inject {key}=" in line for key in PG_SECRETS)
-        if not safe:
-            bad.append(line.strip())
+    password defaults; an ``up`` of every service, or of postgres itself, must inject both
+    Postgres passwords; an ``up`` that names library must inject what library reads."""
+    bad = [line.strip() for _, line in _up_commands(text)[0] if _unsafe_up(line)]
     assert bad == [], name
+
+
+def _unsafe_up(line: str) -> bool:
+    args = line.split()
+    services = [a for a in args[args.index("up") + 1 :] if not a.startswith("-")]
+    needed: tuple[str, ...] = ()
+    if not services or "postgres" in services:
+        needed += PG_SECRETS
+    if "library" in services:
+        needed += LIBRARY_SECRETS
+    injected = all(f"--inject {key}=" in line for key in needed)
+    return not injected or (bool(services) and "--no-deps" not in args)
+
+
+@pytest.mark.parametrize(
+    "command, unsafe",
+    [
+        ("docker compose -f c.yaml up -d --no-deps postgres", True),
+        ("docker-compose -f c.yaml up -d --no-deps postgres", True),
+        ("grant run --inject POSTGRES_PASSWORD=A -- docker compose up -d --no-deps postgres", True),
+        (
+            "grant run --inject POSTGRES_PASSWORD=A --inject CULTURE_LIBRARY_PG_PASSWORD=B -- "
+            "docker compose up -d --no-deps --wait postgres",
+            False,
+        ),
+        ("docker compose up -d --no-deps library", True),
+        (
+            "grant run --inject CULTURE_LIBRARY_PG_PASSWORD=B --inject GATEWAY_API_KEY=K -- "
+            "docker compose up -d library",
+            True,
+        ),
+        (
+            "grant run --inject CULTURE_LIBRARY_PG_PASSWORD=B --inject GATEWAY_API_KEY=K -- "
+            "docker compose up -d --no-deps library mcp",
+            False,
+        ),
+        ("docker compose up -d --no-deps cloudflared", False),
+        ("docker compose up -d", True),
+    ],
+)
+def test_what_the_password_guard_refuses(command, unsafe):
+    (found,) = _up_commands(command)[0]
+    assert _unsafe_up(found[1]) is unsafe
+
+
+def test_a_comment_does_not_make_an_up_safe():
+    text = "docker  compose -f deploy/compose.yaml up -d  # with compose.pg-loopback.yaml"
+    ((_, command),) = _up_commands(text)[0]
+    assert OVERLAY not in command
 
 
 def test_the_example_env_file_names_the_postgres_port_setting():

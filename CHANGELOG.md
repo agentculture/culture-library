@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `deploy restart` refuses a `LIBRARY_PG_PUBLISH_PORT` below 1024 with a user error. An unprivileged check cannot bind such a port, so it always reported it taken. `deploy/.env.example` and `docs/operations/deploy.md` say so.
 - `docs/operations/deploy.md`: the hand-typed command that recreates `library` after the Access settings now has `--no-deps` and injects the application role's password, and the connector command starts `cloudflared` alone with `--no-deps`. Without `--no-deps`, compose could recreate `postgres` with empty password defaults.
 - `docs/operations/deploy.md` states what the loopback port opens: the revoke from `PUBLIC` does not bind a superuser, whose password alone protects it over TCP; network logins use the image's `scram-sha-256` rule; the `postgres` database keeps `CONNECT` for `PUBLIC`; another product's database must revoke `PUBLIC` itself.
+- `deploy/.env.example` no longer shows a hand-typed `up` for the connector (it had no overlay, no Postgres password and a secret name used nowhere else); it points to the command in `docs/operations/deploy.md`. The by-hand `library` command there also injects the gateway key, and says what it leaves out with an S3 bucket.
+- `deploy restart` refuses a `LIBRARY_PG_PUBLISH_PORT` with spaces inside quotes: compose keeps them and then refuses the port, so the check no longer strips them.
 - `deploy/compose.yaml`'s header names the overlay in its fresh-clone command (with the two Postgres passwords from grant) and no longer says Postgres has no published port.
 - `docs/operations/cutover-postgres.md` keeps its 2026-11-01 command as it was run and adds a marked note that the overlay is required today.
 - `docs/operations/backup.md` and the `backup schedule` messages no longer say Postgres publishes no port.
@@ -21,7 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Tests: every `docker compose ... up` in `docs/operations/*.md` and in the compose file's header must name the overlay (or carry the marked historical note), and must not recreate `postgres` without its passwords. The `docker compose port` call of the port check is checked for the overlay too. 0.20.5's entry says three hand-typed `up` commands were changed; it was five.
+- Tests: every `docker compose ... up` in `docs/operations/*.md`, the compose file's header and the example env file's comments must name the overlay (or carry the marked historical note), and must not recreate `postgres` without its passwords; an `up` that targets `postgres` needs both passwords whatever its flags, and one that targets `library` needs what `library` reads. The comments of `deploy/.env.example` are scanned too, `docker-compose` counts, and a trailing comment does not. The `docker compose port` call of the port check is checked for the overlay too. 0.20.5's entry says three hand-typed `up` commands were changed; it was five.
 
 ## [0.20.5] - 2026-12-02
 

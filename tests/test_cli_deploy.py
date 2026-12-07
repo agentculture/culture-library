@@ -602,7 +602,12 @@ def test_the_port_check_follows_the_env_file(tmp_path, compose, monkeypatch, cap
     assert seen
 
 
-@pytest.mark.parametrize("bad", ["0", "70000", "abc", "\u00b2", "5543\u00b3", "\u0665\u0665\u0664"])
+NOT_PORTS = ["0", "70000", "abc", "\u00b2", "5543\u00b3", "\u0665\u0665\u0664"]
+# compose keeps the spaces of a quoted value and then refuses the port: so does the check
+SPACED_PORTS = ['" 55433 "', "' 55433'", '"   "']
+
+
+@pytest.mark.parametrize("bad", NOT_PORTS + SPACED_PORTS)
 def test_a_port_that_is_not_a_port_is_a_user_error(tmp_path, compose, calls, capsys, bad):
     env_file = _env(tmp_path, LIBRARY_PG_PUBLISH_PORT=bad)
     assert _restart("--compose", str(compose), "--env-file", str(env_file)) == 1

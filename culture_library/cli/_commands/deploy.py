@@ -296,9 +296,11 @@ def _pg_port(values: dict[str, str], source: str) -> int:
     """The host port the overlay publishes Postgres on, from the env file or the default.
 
     ASCII digits only (``str.isdigit`` also accepts characters such as "²" that ``int``
-    refuses). A port below 1024 is refused too: the check could not bind it unprivileged.
+    refuses), and nothing around them: compose keeps the spaces of a quoted value and then
+    refuses the port. A port below 1024 is refused too: the check could not bind it
+    unprivileged.
     """
-    raw = values.get(PG_PORT_ENV, "").strip()
+    raw = values.get(PG_PORT_ENV, "")
     if not raw:
         return DEFAULT_PG_PORT
     if not re.fullmatch(r"\d{1,5}", raw, re.ASCII) or int(raw) > 65535:
