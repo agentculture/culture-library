@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/). This project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.7] - 2026-12-07
+
+### Fixed
+
+- `deploy restart` always drops `LIBRARY_PG_PUBLISH_PORT` from the environment it hands to compose. Before, a shell export of it skipped the port check: the check read the env file (or 55433) while compose published the shell's port.
+- `deploy restart` accepts only ASCII digits in `LIBRARY_PG_PUBLISH_PORT`. A value such as "²" was an internal error; it is now the "not a port number" user error.
+- `deploy restart` refuses a `LIBRARY_PG_PUBLISH_PORT` below 1024 with a user error. An unprivileged check cannot bind such a port, so it always reported it taken. `deploy/.env.example` and `docs/operations/deploy.md` say so.
+- `docs/operations/deploy.md`: the hand-typed command that recreates `library` after the Access settings now has `--no-deps` and injects the application role's password, and the connector command starts `cloudflared` alone with `--no-deps`. Without `--no-deps`, compose could recreate `postgres` with empty password defaults.
+- `docs/operations/deploy.md` states what the loopback port opens: the revoke from `PUBLIC` does not bind a superuser, whose password alone protects it over TCP; network logins use the image's `scram-sha-256` rule; the `postgres` database keeps `CONNECT` for `PUBLIC`; another product's database must revoke `PUBLIC` itself.
+- `deploy/compose.yaml`'s header names the overlay in its fresh-clone command (with the two Postgres passwords from grant) and no longer says Postgres has no published port.
+- `docs/operations/cutover-postgres.md` keeps its 2026-11-01 command as it was run and adds a marked note that the overlay is required today.
+- `docs/operations/backup.md` and the `backup schedule` messages no longer say Postgres publishes no port.
+- The `deploy restart` explain entry, the module docstring, the overview and the `ps`/`logs` hints describe the Postgres step, the overlay, the port check and `LIBRARY_PG_PUBLISH_PORT`.
+
+### Changed
+
+- Tests: every `docker compose ... up` in `docs/operations/*.md` and in the compose file's header must name the overlay (or carry the marked historical note), and must not recreate `postgres` without its passwords. The `docker compose port` call of the port check is checked for the overlay too. 0.20.5's entry says three hand-typed `up` commands were changed; it was five.
+
 ## [0.20.5] - 2026-12-02
 
 ### Added

@@ -623,8 +623,9 @@ def install_units(
 
     ``command`` (the ``ExecStart``) is required: the default ``culture-library backup run``
     cannot reach the live database, whose password is a grant secret that is never in
-    ``live.env`` and whose container publishes no port. Pass the ``grant run ... docker
-    compose run ... backup run`` wrapper from docs/operations/backup.md ("On the live stack").
+    ``live.env`` (its port on the host's loopback is for culture-chat). Pass the ``grant
+    run ... docker compose run ... backup run`` wrapper from docs/operations/backup.md ("On the
+    live stack").
     """
     if not command:
         raise BackupError(

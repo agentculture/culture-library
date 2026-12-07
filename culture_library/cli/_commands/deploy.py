@@ -2,23 +2,29 @@
 
 ``deploy restart`` is the CLI seam for the runbook's "Restart the live stack"
 (``docs/operations/deploy.md``): it checks the host env file first (every required
-setting present, no placeholder, send targets that parse), then runs, with a fixed argv
-and no shell::
+setting present, no placeholder, send targets that parse, ``LIBRARY_PG_PUBLISH_PORT`` a port
+from 1024 to 65535 when set), checks the Postgres host port (below), then runs, with a fixed
+argv and no shell::
 
     grant run --inject POSTGRES_PASSWORD=<secret> \\
       --inject CULTURE_LIBRARY_PG_PASSWORD=<secret> -- \\
-      docker compose -f deploy/compose.yaml --env-file <env file> up -d --no-deps --wait postgres
+      docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \\
+      --env-file <env file> up -d --no-deps --wait postgres
     grant run --inject TUNNEL_TOKEN=<secret> --inject CULTURE_LIBRARY_PG_PASSWORD=<secret> \\
       --inject GATEWAY_API_KEY=<secret> -- \\
-      docker compose -f deploy/compose.yaml --env-file <env file> --profile remote \\
-      up -d --no-deps library mcp
+      docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \\
+      --env-file <env file> --profile remote up -d --no-deps library mcp
 
 When the env file names an S3 bucket (``CULTURE_LIBRARY_S3_BUCKET``) it also injects
 ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` (and ``AWS_SESSION_TOKEN`` if asked) from
 grant; those never enter the env file either.
 
-Every compose command also takes ``compose.pg-loopback.yaml`` beside the compose file (always,
-not optional), which publishes Postgres on 127.0.0.1 for culture-chat.
+Every compose command takes ``compose.pg-loopback.yaml`` beside the compose file (always, not
+optional; a missing file is a user error), which publishes Postgres on 127.0.0.1 for
+culture-chat, on host port ``LIBRARY_PG_PUBLISH_PORT`` from the env file (default 55433). That
+setting never comes from the shell: it is dropped from the commands' environment. Before
+anything is recreated, the port must be free or held by this stack's own ``postgres``
+(``docker compose ... port postgres 5432``); otherwise restart stops with exit code 2.
 
 ``deploy check-bucket`` audits the mirror bucket's safety settings (see ``cmd_check_bucket``).
 
@@ -89,6 +95,8 @@ REQUIRED_SETTINGS = (
 PG_OVERLAY = "compose.pg-loopback.yaml"
 PG_PORT_ENV = "LIBRARY_PG_PUBLISH_PORT"
 DEFAULT_PG_PORT = 55433  # the default written in the overlay
+# Below 1024 an unprivileged probe cannot bind, so the port check would always say "taken".
+MIN_PG_PORT = 1024
 PG_CONTAINER_PORT = "5432"
 DB_SERVICE = "postgres"
 SERVICES = ("library", "mcp")
@@ -97,6 +105,10 @@ DEFAULT_PORT = "8796"
 STEP_TIMEOUT = 900
 _RUNBOOK = "docs/operations/deploy.md, 'Restart the live stack'"
 _JSON_HELP = "Emit structured JSON."
+# The compose prefix that hints print: the live project, the compose file and its overlay.
+_COMPOSE_HINT = (
+    "docker compose -p culture-library -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml"
+)
 _PLACEHOLDER = re.compile(r"<[^>]*>|\.\.\.")
 _TARGETS_PROBE = (
     "import json; from culture_library.core import send; "
@@ -237,12 +249,14 @@ def _check_targets(values: dict[str, str], source: str) -> None:
 
 
 def _child_env(values: dict[str, str]) -> dict[str, str]:
-    """This process's environment minus every key the env file sets.
+    """This process's environment minus every key the env file sets, and the checked ones.
 
     Compose prefers a shell variable over ``--env-file``; dropping them makes the checked
-    file the only source of those settings.
+    file the only source of those settings. ``LIBRARY_PG_PUBLISH_PORT`` is always dropped:
+    the port check reads it from the file alone, so a shell value would publish a port that
+    was never checked.
     """
-    drop = set(values) | set(REQUIRED_SETTINGS) | set(SECRET_SETTINGS)
+    drop = set(values) | set(REQUIRED_SETTINGS) | set(SECRET_SETTINGS) | {PG_PORT_ENV}
     return {k: v for k, v in os.environ.items() if k not in drop}
 
 
@@ -279,15 +293,26 @@ def _port_free(port: int) -> bool:
 
 
 def _pg_port(values: dict[str, str], source: str) -> int:
-    """The host port the overlay publishes Postgres on, from the env file or the default."""
+    """The host port the overlay publishes Postgres on, from the env file or the default.
+
+    ASCII digits only (``str.isdigit`` also accepts characters such as "²" that ``int``
+    refuses). A port below 1024 is refused too: the check could not bind it unprivileged.
+    """
     raw = values.get(PG_PORT_ENV, "").strip()
     if not raw:
         return DEFAULT_PG_PORT
-    if not raw.isdigit() or not 1 <= int(raw) <= 65535:
+    if not re.fullmatch(r"[0-9]{1,5}", raw) or int(raw) > 65535:
         raise CliError(
             EXIT_USER_ERROR,
-            f"{source}: {PG_PORT_ENV} is not a port number",
-            "set it to a number from 1 to 65535, or remove it for 55433",
+            f"{source}: {PG_PORT_ENV} is not a port number ({raw!r})",
+            f"set it to a number from {MIN_PG_PORT} to 65535, or remove it for {DEFAULT_PG_PORT}",
+        )
+    if int(raw) < MIN_PG_PORT:
+        raise CliError(
+            EXIT_USER_ERROR,
+            f"{source}: {PG_PORT_ENV} is {raw}, below {MIN_PG_PORT}",
+            f"use a port from {MIN_PG_PORT} to 65535 (a lower port needs root to bind, so "
+            f"restart cannot check it), or remove it for {DEFAULT_PG_PORT}",
         )
     return int(raw)
 
@@ -408,7 +433,7 @@ def _step(argv: list[str], env: dict[str, str], *, verbose: bool) -> subprocess.
         raise CliError(
             EXIT_ENV_ERROR,
             f"{argv[0]} {argv[1]} timed out after {STEP_TIMEOUT}s",
-            "check 'docker compose -f deploy/compose.yaml ps' and the library logs",
+            f"check '{_COMPOSE_HINT} ps' and the library logs",
         ) from None
     output = ((proc.stdout or "") + (proc.stderr or "")).strip()
     if proc.returncode != 0:
@@ -439,7 +464,7 @@ def _health(url: str, timeout: float) -> dict:
             raise CliError(
                 EXIT_ENV_ERROR,
                 f"{url} did not report healthy within {timeout:.0f}s ({last})",
-                "check 'docker compose -f deploy/compose.yaml logs library'",
+                f"check '{_COMPOSE_HINT} logs library'",
             )
         time.sleep(2)
 
@@ -742,7 +767,8 @@ def cmd_overview(args: argparse.Namespace) -> int:
             {
                 "title": "Verbs",
                 "items": [
-                    "restart — recreate library + mcp from the host env file, then check them",
+                    "restart — start postgres, recreate library + mcp from the host env file "
+                    "(with the Postgres loopback overlay), then check them",
                     "check-bucket — audit the S3 mirror bucket (public access block, default "
                     "encryption, versioning, no DeleteObject for the credentials)",
                     "overview — this description",
@@ -765,6 +791,10 @@ def cmd_overview(args: argparse.Namespace) -> int:
                     f"AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY when "
                     f"{S3_BUCKET_ENV} is set; defaults {DEFAULT_AWS_KEY_ID_SECRET}, "
                     f"{DEFAULT_AWS_SECRET_KEY_SECRET}); --no-aws-credentials skips them",
+                    f"{PG_OVERLAY} beside the compose file, always added (Postgres on "
+                    f"127.0.0.1); {PG_PORT_ENV} in the env file sets its host port "
+                    f"({MIN_PG_PORT}-65535, default {DEFAULT_PG_PORT}), checked free or held "
+                    "by this stack's postgres before anything is recreated",
                     "needs grant and docker on PATH",
                 ],
             },
@@ -779,7 +809,9 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--json", action="store_true", help=_JSON_HELP)
     p.set_defaults(func=cmd_overview, json=False)
     nsub = p.add_subparsers(dest="deploy_command", parser_class=type(p))
-    rs = nsub.add_parser("restart", help="Recreate library + mcp from the host env file.")
+    rs = nsub.add_parser(
+        "restart", help="Start postgres, recreate library + mcp from the host env file."
+    )
     rs.add_argument("--env-file", help="Host env file (default: see 'deploy overview').")
     rs.add_argument("--compose", help="Compose file (default deploy/compose.yaml).")
     rs.add_argument(

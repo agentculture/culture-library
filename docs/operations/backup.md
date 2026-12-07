@@ -93,8 +93,9 @@ init script; see "Restore drill" below.
 
 `backup schedule` writes a daily systemd user timer and service and enables nothing.
 `--command` is required to write units: the database password is a grant secret that is
-never in `live.env` and Postgres publishes no port, so a bare `culture-library backup run`
-cannot reach the database from a timer (see "On the live stack" below for the command):
+never in `live.env` (and Postgres's loopback port is for culture-chat), so a bare
+`culture-library backup run` cannot reach the database from a timer (see "On the live stack"
+below for the command):
 
 ```bash
 culture-library backup schedule --command "<the live-stack backup command>" \
@@ -114,8 +115,9 @@ systemctl --user list-timers
 
 ### On the live stack
 
-`postgres` publishes no port and the host has no PostgreSQL 17 client tools, so the dump
-has to run inside a container built from the library image (which has `pg_dump`). The
+The host has no PostgreSQL 17 client tools (and the loopback port of `postgres` is for
+culture-chat, not for backups), so the dump has to run inside a container built from the
+library image (which has `pg_dump`). The
 compose file mounts only the files volume into `library`, so a backup needs a one-off
 container that also mounts the backup directory and gets the app role's password from
 grant. The backup directory must be writable by uid 10001 (the image's user):

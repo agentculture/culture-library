@@ -174,13 +174,75 @@ def test_doc_names_the_postgres_overlay_and_its_purpose():
     assert "127.0.0.1:55433" in doc
 
 
-def test_every_up_command_in_the_runbook_names_the_postgres_overlay():
+OVERLAY = "compose.pg-loopback.yaml"
+# A command kept as it was run before the overlay existed carries this note within a few
+# lines after it (docs/operations/cutover-postgres.md); the note says the overlay is required.
+HISTORICAL_MARKER = "before the overlay existed. Today this command needs the"
+NOTE_WINDOW = 12
+PG_SECRETS = ("POSTGRES_PASSWORD", "CULTURE_LIBRARY_PG_PASSWORD")
+
+
+def _compose_header() -> str:
+    """The leading comment block of compose.yaml, without the comment markers."""
+    lines = []
+    for line in COMPOSE.read_text("utf-8").splitlines():
+        if not line.startswith("#"):
+            break
+        lines.append(line[1:])
+    return "\n".join(lines)
+
+
+def _command_sources() -> list[tuple[str, str]]:
+    docs = sorted((ROOT / "docs" / "operations").glob("*.md"))
+    sources = [(f"docs/operations/{p.name}", p.read_text("utf-8")) for p in docs]
+    return sources + [("deploy/compose.yaml header", _compose_header())]
+
+
+def _up_commands(text: str) -> tuple[list[tuple[int, str]], list[str]]:
+    """Each ``docker compose ... up`` command (continuations joined) with its line index."""
+    lines = text.replace("\\\n", " ").splitlines()
+    ups = [(i, ln) for i, ln in enumerate(lines) if "docker compose" in ln and " up " in ln + " "]
+    return ups, lines
+
+
+COMMAND_SOURCES = [pytest.param(name, text, id=name) for name, text in _command_sources()]
+
+
+@pytest.mark.parametrize("name, text", COMMAND_SOURCES)
+def test_every_up_command_in_the_runbook_names_the_postgres_overlay(name, text):
     """An ``up`` without the overlay recreates postgres without its published port."""
-    text = (ROOT / "docs" / "operations" / "deploy.md").read_text("utf-8").replace("\\\n", " ")
-    ups = [line for line in text.splitlines() if "docker compose" in line and " up " in line + " "]
-    assert ups
-    missing = [line.strip() for line in ups if "compose.pg-loopback.yaml" not in line]
-    assert missing == []
+    ups, lines = _up_commands(text)
+    missing = [
+        ln.strip()
+        for i, ln in ups
+        if OVERLAY not in ln
+        and not any(HISTORICAL_MARKER in later for later in lines[i + 1 : i + NOTE_WINDOW])
+    ]
+    assert missing == [], name
+
+
+def test_the_overlay_scan_finds_the_commands_it_guards():
+    names = [name for name, text in _command_sources() if _up_commands(text)[0]]
+    assert "docs/operations/deploy.md" in names
+    assert "docs/operations/cutover-postgres.md" in names
+    assert "deploy/compose.yaml header" in names
+
+
+@pytest.mark.parametrize("name, text", COMMAND_SOURCES)
+def test_an_up_never_recreates_postgres_without_its_passwords(name, text):
+    """``up <service>`` needs ``--no-deps``, else compose may recreate postgres with the empty
+    password defaults; an ``up`` of every service must inject both Postgres passwords."""
+    bad = []
+    for _, line in _up_commands(text)[0]:
+        args = line.split(" #")[0].split()
+        services = [a for a in args[args.index("up") + 1 :] if not a.startswith("-")]
+        if services:
+            safe = "--no-deps" in args
+        else:
+            safe = all(f"--inject {key}=" in line for key in PG_SECRETS)
+        if not safe:
+            bad.append(line.strip())
+    assert bad == [], name
 
 
 def test_the_example_env_file_names_the_postgres_port_setting():
