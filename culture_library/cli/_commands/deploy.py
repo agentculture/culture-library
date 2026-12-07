@@ -301,7 +301,7 @@ def _pg_port(values: dict[str, str], source: str) -> int:
     raw = values.get(PG_PORT_ENV, "").strip()
     if not raw:
         return DEFAULT_PG_PORT
-    if not re.fullmatch(r"[0-9]{1,5}", raw) or int(raw) > 65535:
+    if not re.fullmatch(r"\d{1,5}", raw, re.ASCII) or int(raw) > 65535:
         raise CliError(
             EXIT_USER_ERROR,
             f"{source}: {PG_PORT_ENV} is not a port number ({raw!r})",
