@@ -1,9 +1,15 @@
-# culture-library stack on spark.  Fresh clone:
+# culture-library stack on spark.  Fresh clone (docs/operations/deploy.md, "Build and start"):
 #   cp deploy/.env.example deploy/.env
-#   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build
+#   grant run --inject POSTGRES_PASSWORD=CULTURE_LIBRARY_PG_SUPERUSER_PASSWORD \
+#     --inject CULTURE_LIBRARY_PG_PASSWORD=CULTURE_LIBRARY_PG_PASSWORD -- \
+#     docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
+#     --env-file deploy/.env up -d --build
+# Every `up` names the overlay deploy/compose.pg-loopback.yaml: an `up` without it recreates
+# postgres without its loopback port. On spark, `culture-library deploy restart` adds it.
 #
 # Services
-#   postgres     pgvector/pgvector:pg17, internal only (no published port), own volume
+#   postgres     pgvector/pgvector:pg17, own volume; no port in this file: the overlay
+#                publishes it on 127.0.0.1 only (host port 55433 by default), for culture-chat
 #   library      server :8796 (site + API); machine clients use this with API keys
 #   mcp          MCP streamable-http :8797, LAN/loopback only, talks to library over the network
 #   cloudflared  ONLY with `--profile remote` (needs TUNNEL_TOKEN); fronts library.culture.dev
@@ -17,7 +23,8 @@
 x-image: &image ${LIBRARY_IMAGE:-culture-library:local}
 
 services:
-  # Internal only: no `ports:`, reachable as postgres:5432 on the compose network.
+  # No `ports:` in this file: reachable as postgres:5432 on the compose network, and on the
+  # host's 127.0.0.1 only through the overlay compose.pg-loopback.yaml.
   # The init scripts in deploy/postgres-init/ run once, on an empty data volume. Both
   # passwords are secrets injected from grant by `deploy restart`; empty defaults here only
   # keep `docker compose` interpolation valid for steps that do not start postgres.

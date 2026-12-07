@@ -168,7 +168,7 @@ def cmd_schedule(args: argparse.Namespace) -> int:
             EXIT_USER_ERROR,
             "backup schedule writes units only with --command: the default 'culture-library "
             "backup run' cannot reach the live database (its password is a grant secret, "
-            "never in live.env, and postgres publishes no port)",
+            "never in live.env)",
             "pass --command with the grant run ... docker compose run ... wrapper from "
             'docs/operations/backup.md ("On the live stack"), or --print to see the units',
         )

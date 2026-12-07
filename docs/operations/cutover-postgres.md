@@ -84,8 +84,14 @@ Do these before the freeze. None of them touches the live stack.
      --env-file "$HOME/.config/culture-library/live.env" up -d --no-deps --wait postgres
    ```
 
-   (This is the first step `deploy restart` prints. Starting only that step leaves
-   `library` and `mcp` stopped.)
+   (On 2026-11-01 this was the first step `deploy restart` printed, with `-p culture-library`
+   added. Starting only that step leaves `library` and `mcp` stopped.)
+
+   > **As run on 2026-11-01, before the overlay existed. Today this command needs the
+   > overlay:** add `-f deploy/compose.pg-loopback.yaml` after `-f deploy/compose.yaml`
+   > (0.20.5 and later; `deploy restart` prints it that way). Without it, `up` recreates
+   > `postgres` without its loopback port for culture-chat (see [deploy.md](deploy.md),
+   > "Postgres on spark's loopback").
 2. Run the copy from the snapshot's `library.db` into the empty database. It runs in a
    one-off container from the new image, on the compose network, with the password from
    grant; the gateway is only asked for `/capabilities` (no embedding calls):

@@ -284,25 +284,41 @@ a pass uploads nothing and still has rows to retry. A row that fails 8 times is 
 _DEPLOY = """\
 # culture-library deploy
 
-Recreate the live stack's `library` and `mcp` containers on spark, the CLI form of the
-runbook's "Restart the live stack" (`docs/operations/deploy.md`).
+Start the live stack's `postgres` and recreate its `library` and `mcp` containers on spark,
+the CLI form of the runbook's "Restart the live stack" (`docs/operations/deploy.md`).
 
 - `deploy restart [--env-file F] [--compose C] [--tunnel-secret S] [--gateway-secret G |
-  --no-gateway-key] [--build] [--dry-run] [--timeout N]` — read the host env file `F`
+  --no-gateway-key] [--pg-password-secret P] [--pg-superuser-secret U] [--build] [--dry-run]
+  [--timeout N]` — read the host env file `F`
   (default `$CULTURE_LIBRARY_LIVE_ENV`, else `$HOME/.config/culture-library/live.env`) and
   refuse it, before anything runs, when `COMPOSE_PROJECT_NAME`,
   `CULTURE_LIBRARY_ACCESS_TEAM_DOMAIN`, `CULTURE_LIBRARY_ACCESS_AUD` or
   `CULTURE_LIBRARY_SEND_TARGETS` is missing, empty or a placeholder, or the targets do not
-  parse (a `${...}` value, which compose would interpolate, is refused too). Settings the file
-  sets are dropped from the commands' environment, so a stale shell export cannot override
-  the checked file. Then run `grant run --inject TUNNEL_TOKEN=S --inject GATEWAY_API_KEY=G --
-  docker compose -f C --env-file F --profile remote up -d --no-deps library mcp` (no shell;
-  both secrets stay in grant; `G` defaults to `LOBES_GATEWAY_API_KEY`, and an env file that sets
-  `GATEWAY_API_KEY` is refused), wait for
+  parse (a `${...}` value, which compose would interpolate, is refused too), or when it sets
+  a secret (the Postgres passwords, the tunnel token, the gateway key, AWS credentials).
+  Settings the file sets are dropped from the commands' environment, so a stale shell export
+  cannot override the checked file.
+  Every compose command takes `compose.pg-loopback.yaml` beside `C` (always; a missing file is
+  a user error), which publishes Postgres on `127.0.0.1` for culture-chat. Its host port is
+  `LIBRARY_PG_PUBLISH_PORT` from the env file (default 55433; a value that is not a port, or
+  is below 1024, is a user error); a shell `LIBRARY_PG_PUBLISH_PORT` is always dropped. Before
+  anything is recreated the port must be free or held by this stack's own `postgres` (asked
+  with `docker compose ... port postgres 5432`), otherwise exit 2.
+  Then run, with no shell:
+  1. `grant run --inject POSTGRES_PASSWORD=U --inject CULTURE_LIBRARY_PG_PASSWORD=P --
+     docker compose -f C -f compose.pg-loopback.yaml --env-file F up -d --no-deps --wait
+     postgres` (waits for its healthcheck);
+  2. `grant run --inject TUNNEL_TOKEN=S --inject CULTURE_LIBRARY_PG_PASSWORD=P --inject
+     GATEWAY_API_KEY=G -- docker compose -f C -f compose.pg-loopback.yaml --env-file F
+     --profile remote up -d --no-deps library mcp`.
+
+  Every secret stays in grant (`G` defaults to `LOBES_GATEWAY_API_KEY`, `P` to
+  `CULTURE_LIBRARY_PG_PASSWORD`, `U` to `CULTURE_LIBRARY_PG_SUPERUSER_PASSWORD`; the library
+  never gets `U`). Then wait for
   `/api/health`, and list the send targets the new container loads. `--build` rebuilds the
   image first; `--dry-run` prints the commands and runs nothing. A schema change still needs
   the upgrade runbook (tag, back up, then restart).
-  When the env file sets `CULTURE_LIBRARY_S3_BUCKET`, the same `grant run` also injects
+  When the env file sets `CULTURE_LIBRARY_S3_BUCKET`, step 2's `grant run` also injects
   `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (`--aws-key-id-secret`, default
   `CULTURE_LIBRARY_AWS_ACCESS_KEY_ID`; `--aws-secret-key-secret`, default
   `CULTURE_LIBRARY_AWS_SECRET_ACCESS_KEY`; optional `--aws-session-secret`;

@@ -27,15 +27,35 @@ in, set `LIBRARY_PUBLISH_BIND` to spark's LAN address in `deploy/.env`. Do not u
 
 `deploy/compose.pg-loopback.yaml` publishes the `postgres` service on `127.0.0.1:55433` (host
 port 55433 to container port 5432; `LIBRARY_PG_PUBLISH_PORT` in the env file changes the host
-port). The bind address is written into the file, not a setting, so it cannot become `0.0.0.0`
-or a mesh address. The port is not 5432 so it does not collide with a Postgres already on the
+port, from 1024 to 65535). `deploy restart` reads that setting from the env file only and
+drops it from the shell environment it hands to compose, so the port it checks is the port
+compose publishes. It refuses a port below 1024: an unprivileged check cannot bind one, so it
+would always report the port taken. The bind address is written into the file, not a
+setting, so it cannot become `0.0.0.0` or a mesh address. The port is not 5432 so it does not collide with a Postgres already on the
 host, and not 55432, the throwaway test server of `CLAUDE.md`.
 
 The port exists for culture-chat, a separate product. culture-chat uses its own database and its
-own role on this server and never culture-library's database or role: `culture_library` is
-revoked from `PUBLIC`, so no other role can connect to it. Creating the culture-chat role and
-database is that product's step, not this stack's. `compose.yaml` itself still publishes
-nothing, and the overlay is not optional: `deploy restart` adds it to every compose command
+own role on this server and never culture-library's database or role. Creating the culture-chat
+role and database is that product's step, not this stack's. What the port opens:
+
+- The init script revokes all rights on the `culture_library` database from `PUBLIC`, so an
+  ordinary role cannot connect to it (its owner, the `culture_library` role, can).
+- A superuser ignores that. The superuser `postgres` is now reachable over TCP on
+  `127.0.0.1:55433` by any local process on spark, and its password (the grant secret
+  `CULTURE_LIBRARY_PG_SUPERUSER_PASSWORD`) is all that protects it.
+- This stack sets no custom `pg_hba.conf`. The image's entrypoint appends
+  `host all all all scram-sha-256` (`POSTGRES_HOST_AUTH_METHOD` is unset, so it takes
+  `password_encryption`, `scram-sha-256` on Postgres 17): a network login to any database as
+  any role needs a password. initdb's own `trust` lines cover only the socket and the
+  container's own loopback; a connection through the published port arrives from the Docker
+  network, so it meets the password rule (read from the image's entrypoint script, not from the
+  live data directory; not verified on spark).
+- The `postgres` maintenance database and `template1` keep `CONNECT` for `PUBLIC`, as
+  Postgres creates them.
+  Another product's database on this server, culture-chat's included, must revoke `PUBLIC`
+  itself; nothing here does it for that database.
+
+`compose.yaml` itself still publishes nothing, and the overlay is not optional: `deploy restart` adds it to every compose command
 (after `compose.yaml`), because a later `up` without it would recreate `postgres` without the
 port. Docker publishes a port only when the container is created, so the running container
 gets the port at the next `deploy restart` after this change is on the checkout it runs from.
@@ -177,12 +197,22 @@ After `--apply`, copy two public identifiers from the Zero Trust dashboard into
 `deploy/.env`: the team domain (`CULTURE_LIBRARY_ACCESS_TEAM_DOMAIN`, for example
 `your-team.cloudflareaccess.com`) and the application's audience tag
 (`CULTURE_LIBRARY_ACCESS_AUD`). Set both or neither; with only one set the server
-refuses to start. They are not secrets. Then recreate the service:
+refuses to start. They are not secrets. Then recreate the service. On spark that is
+`uv run culture-library deploy restart`. By hand, keep `--no-deps` and inject what `library`
+reads, the application role's password and the gateway key:
 
 ```bash
-docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
-  --env-file deploy/.env up -d library
+grant run --inject CULTURE_LIBRARY_PG_PASSWORD=CULTURE_LIBRARY_PG_PASSWORD \
+  --inject GATEWAY_API_KEY=LOBES_GATEWAY_API_KEY -- \
+  docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
+  --env-file deploy/.env up -d --no-deps library
 ```
+
+Without `--no-deps`, compose also recreates `postgres` when its settings differ from this
+command's environment, here with both passwords empty, because nothing injects them.
+Without the gateway key `library` starts with keyword search only. With an S3 bucket in the
+env file, also inject the two AWS credentials as step 2 of `deploy restart` does (below), or
+the mirror is off.
 
 ### Start the connector
 
@@ -191,10 +221,13 @@ secret (`cultureflare --grant` stores it as `CULTUREFLARE_LIBRARY_CULTURE_DEV_TU
 
 ```bash
 grant run --inject TUNNEL_TOKEN=CULTUREFLARE_LIBRARY_CULTURE_DEV_TUNNEL_TOKEN \
-  --inject GATEWAY_API_KEY=LOBES_GATEWAY_API_KEY \
   -- docker compose -f deploy/compose.yaml -f deploy/compose.pg-loopback.yaml \
-  --env-file deploy/.env --profile remote up -d
+  --env-file deploy/.env --profile remote up -d --no-deps cloudflared
 ```
+
+This starts the connector alone. Without a service name and `--no-deps`, it would also
+recreate `postgres` and `library` from an environment that holds neither database password.
+`deploy restart` never touches the connector: it names `library` and `mcp` only.
 
 To rotate the token, fetch a new one from Cloudflare and re-run
 `grant set CULTUREFLARE_LIBRARY_CULTURE_DEV_TUNNEL_TOKEN - --hidden` with the value on stdin.

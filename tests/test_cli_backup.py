@@ -93,8 +93,8 @@ def test_missing_pg_tool_is_environment_error(tmp_path, monkeypatch, capsys):
 
 def test_schedule_refuses_to_write_units_without_a_command(tmp_path, capsys):
     """The default ExecStart (culture-library backup run + live.env) cannot reach the live
-    database: its password is a grant secret, never in live.env, and postgres publishes no
-    port. So writing units needs --command (the documented grant run ... wrapper)."""
+    database: its password is a grant secret, never in live.env. So writing units needs
+    --command (the documented grant run ... wrapper)."""
     units = tmp_path / "units"
     argv = ["backup", "schedule", "--to", str(tmp_path / "bk"), "--unit-dir", str(units)]
     assert main(argv) == 1

@@ -1,4 +1,4 @@
-"""``culture-library deploy restart``: recreate library + mcp from the host env file."""
+"""``culture-library deploy restart``: start postgres, recreate library + mcp from the env file."""
 
 import json
 import subprocess
@@ -545,12 +545,17 @@ def test_missing_overlay_is_a_user_error(tmp_path, compose, calls, capsys):
     assert calls == []
 
 
-def _taken(monkeypatch, holder: str):
-    """Host port taken; ``docker compose port postgres 5432`` answers ``holder``."""
+def _taken(monkeypatch, holder: str, envs: list | None = None):
+    """Host port taken; ``docker compose port postgres 5432`` answers ``holder``.
+
+    With ``envs``, the environment handed to each command is recorded there too.
+    """
     seen: list[list[str]] = []
 
     def fake_run(argv, **kw):
         seen.append(list(argv))
+        if envs is not None:
+            envs.append((list(argv), kw.get("env")))
         if "port" in argv:
             code = 0 if holder else 1
             return subprocess.CompletedProcess(argv, code, stdout=holder + "\n", stderr="")
@@ -597,8 +602,60 @@ def test_the_port_check_follows_the_env_file(tmp_path, compose, monkeypatch, cap
     assert seen
 
 
-@pytest.mark.parametrize("bad", ["0", "70000", "abc"])
+NOT_PORTS = ["0", "70000", "abc", "\u00b2", "5543\u00b3", "\u0665\u0665\u0664"]
+# compose keeps the spaces of a quoted value and then refuses the port: so does the check
+SPACED_PORTS = ['" 55433 "', "' 55433'", '"   "']
+
+
+@pytest.mark.parametrize("bad", NOT_PORTS + SPACED_PORTS)
 def test_a_port_that_is_not_a_port_is_a_user_error(tmp_path, compose, calls, capsys, bad):
     env_file = _env(tmp_path, LIBRARY_PG_PUBLISH_PORT=bad)
     assert _restart("--compose", str(compose), "--env-file", str(env_file)) == 1
+    err = json.loads(capsys.readouterr().err)
+    assert "LIBRARY_PG_PUBLISH_PORT" in err["message"]
     assert calls == []
+
+
+@pytest.mark.parametrize("low", ["1", "80", "1023"])
+def test_a_port_below_1024_is_refused_as_unchecked(tmp_path, compose, calls, capsys, low):
+    env_file = _env(tmp_path, LIBRARY_PG_PUBLISH_PORT=low)
+    assert _restart("--compose", str(compose), "--env-file", str(env_file)) == 1
+    err = json.loads(capsys.readouterr().err)
+    assert "below 1024" in err["message"]
+    assert "1024" in err["remediation"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("port", ["1024", "65535"])
+def test_the_edges_of_the_port_range_are_accepted(tmp_path, compose, calls, capsys, port):
+    env_file = _env(tmp_path, LIBRARY_PG_PUBLISH_PORT=port)
+    assert _restart("--compose", str(compose), "--env-file", str(env_file), "--dry-run") == 0
+    assert deploy._pg_port({deploy.PG_PORT_ENV: port}, "env") == int(port)
+
+
+def test_a_shell_pg_port_never_reaches_compose(tmp_path, compose, monkeypatch, capsys):
+    """The env file lacks the port, the shell has one: compose must not see the shell's."""
+    envs: list = []
+    asked: list[int] = []
+    _taken(monkeypatch, "127.0.0.1:55433", envs)
+    monkeypatch.setattr(deploy, "_port_free", lambda p: asked.append(p) or False)
+    monkeypatch.setenv(deploy.PG_PORT_ENV, "55999")
+    env_file = _env(tmp_path)
+    assert deploy.PG_PORT_ENV not in env_file.read_text()
+    assert _restart("--compose", str(compose), "--env-file", str(env_file)) == 0
+    assert asked == [deploy.DEFAULT_PG_PORT]
+    compose_envs = [env for argv, env in envs if "compose" in argv]
+    assert any("port" in argv for argv, _ in envs)
+    assert len(compose_envs) >= 3  # port, postgres, library and mcp, the targets probe
+    for env in compose_envs:
+        assert env is not None
+        assert deploy.PG_PORT_ENV not in env
+
+
+def test_the_port_question_names_the_postgres_overlay(tmp_path, compose, monkeypatch, capsys):
+    seen = _taken(monkeypatch, "127.0.0.1:55433")
+    assert _restart("--compose", str(compose), "--env-file", str(_env(tmp_path))) == 0
+    (question,) = [argv for argv in seen if "port" in argv]
+    files = [question[i + 1] for i, a in enumerate(question) if a == "-f"]
+    assert files == [str(compose), str(compose.with_name(deploy.PG_OVERLAY))]
+    assert question[-3:] == ["port", "postgres", "5432"]
